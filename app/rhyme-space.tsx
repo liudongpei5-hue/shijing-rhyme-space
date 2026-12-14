@@ -1,17 +1,7 @@
 'use client';
 
-import precomputed from '../data/bundles-precomputed.json';
-import lumingData from '../data/luming-display.json';
-import shuoshuData from '../data/shuoshu-display.json';
-import mangData from '../data/mang-display.json';
-import beifengData from '../data/beifeng-display.json';
-import jiguData from '../data/jigu-display.json';
 import audioManifest from '../data/audio-manifest.json';
-import qiyueData from '../data/qiyue-display.json';
-import jianjiaData from '../data/jianjia-display.json';
-import taoyaoData from '../data/taoyao-display.json';
-import wuyiData from '../data/wuyi-display.json';
-import caiweiData from '../data/caiwei-display.json';
+import { poems, initialPoem, loadPoem, precomputed, type PoemId } from './poem-data';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Html, Line, OrbitControls } from '@react-three/drei';
 import { useGSAP } from '@gsap/react';
@@ -328,10 +318,10 @@ function Scene({ filmStart, onLineSelect, traceView, contextOpacity, entries, pa
 /* ---------- 主组件 ---------- */
 
 export function RhymeSpace() {
-  const poems={qiyue:{title:'七月',section:'豳风',data:qiyueData},jianjia:{title:'蒹葭',section:'秦风',data:jianjiaData},taoyao:{title:'桃夭',section:'周南',data:taoyaoData},wuyi:{title:'无衣',section:'秦风',data:wuyiData},caiwei:{title:'采薇',section:'小雅',data:caiweiData},luming:{title:'鹿鸣',section:'小雅',data:lumingData},shuoshu:{title:'硕鼠',section:'魏风',data:shuoshuData},mang:{title:'氓',section:'卫风',data:mangData},beifeng:{title:'北风',section:'邶风',data:beifengData},jigu:{title:'击鼓',section:'邶风',data:jiguData}};
-  const [introDone,setIntroDone]=useState(()=>new URLSearchParams(location.search).has('film'));
+  const skipIntro=new URLSearchParams(location.search).has('film') || new URLSearchParams(location.search).get('intro')!=='1';
+  const [introDone,setIntroDone]=useState(skipIntro);
   // 坐标轴生长进度：进门动效尾帧溶解时由 0 → 1，让三维坐标轴在原地渐显
-  const axisReveal=useRef(new URLSearchParams(location.search).has('film')?1:0);
+  const axisReveal=useRef(skipIntro?1:0);
   const [axisAnimating,setAxisAnimating]=useState(false);
   const revealAxis=useCallback((immediate?:boolean)=>{
     gsap.killTweensOf(axisReveal);
@@ -345,7 +335,9 @@ export function RhymeSpace() {
     return()=>clearTimeout(t);
   },[]);
   const [poemId,setPoemId]=useState<keyof typeof poems>('qiyue');
-  const {data:qiyue,title:poemTitle,section:poemSection}=poems[poemId];
+  const [qiyue,setPoemData]=useState(initialPoem);
+  const [loadingPoem,setLoadingPoem]=useState(false);
+  const {title:poemTitle,section:poemSection}=poems[poemId];
   const root = useRef<HTMLElement>(null);
   const [selected, setSelected] = useState<Entry | null>(null);
   const [mode,setMode] = useState<'sentence'|'all'>('all');
@@ -420,6 +412,16 @@ export function RhymeSpace() {
   };
   // 回全诗（不重演）
   const showAll=()=>{if(fadeTimer.current)clearTimeout(fadeTimer.current);setMode('all');setSelected(null);setContextOpacity(0);};
+  const changePoem=async(id:PoemId)=>{
+    if(loadingPoem || id===poemId)return;
+    setLoadingPoem(true);stopReading();
+    try{
+      const data=await loadPoem(id);
+      setPoemData(data);setPoemId(id);setChapter(0);setSentence(0);
+      setOverrides({});setSelected(null);showAll();kickAnimation();
+    }catch{setAudioMessage('这首诗暂未加载成功，请重新选择。');}
+    finally{setLoadingPoem(false);}
+  };
   // 全诗演化（重演）
   const playAll=()=>{if(fadeTimer.current)clearTimeout(fadeTimer.current);setMode('all');setSelected(null);setContextOpacity(1);kickAnimation();fadeTimer.current=setTimeout(()=>setContextOpacity(0),4500);};
 
@@ -469,7 +471,7 @@ export function RhymeSpace() {
 
   useEffect(()=>{
     if(filmStart===null)return;
-    setPoemId('qiyue');setSelected(null);setChapter(0);setSentence(0);setMode('all');setContextOpacity(0);setGeneration(n=>n+1);
+    setPoemData(initialPoem);setPoemId('qiyue');setSelected(null);setChapter(0);setSentence(0);setMode('all');setContextOpacity(0);setGeneration(n=>n+1);
     const timers:ReturnType<typeof setTimeout>[]=[];
     timers.push(setTimeout(()=>chooseSentence(0,0,true),4000));
     timers.push(setTimeout(()=>{showAll();},14000));
@@ -486,7 +488,8 @@ export function RhymeSpace() {
       <div className="reader-title">
         <h2>{poemTitle}</h2>
         <p>{poemSection}</p>
-        <label className="poem-switch"><select aria-label="切换诗篇" value={poemId} onChange={event=>{setPoemId(event.target.value as keyof typeof poems);setChapter(0);setSentence(0);setOverrides({});setSelected(null);stopReading();showAll();kickAnimation();}}>{Object.entries(poems).map(([id,poem])=><option key={id} value={id}>{poem.title} · {poem.section}</option>)}</select></label>
+        <label className="poem-switch"><select aria-label="切换诗篇" aria-busy={loadingPoem} disabled={loadingPoem} value={poemId} onChange={event=>{void changePoem(event.target.value as PoemId);}}>{Object.entries(poems).map(([id,poem])=><option key={id} value={id}>{poem.title} · {poem.section}</option>)}</select></label>
+        {loadingPoem && <p role="status">正在加载诗篇…</p>}
       </div>
       <div className="poem-scroll">{qiyue.map((paragraph,p)=><p className="poem-paragraph" key={p}>{(paragraphs[p].map(s=>s.text)).map((line,l)=><button key={l} type="button" className={mode==='sentence'&&chapter===p&&sentence===l?'is-active':''} onClick={()=>chooseSentence(p,l)}>{line}</button>)}</p>)}</div>
     </aside>
@@ -501,6 +504,7 @@ export function RhymeSpace() {
           <button className="glow-btn" type="button" onClick={toggleReading}><span>{reading?'暂停 ‖':'朗读 ▸'}</span></button>
           <button className="glow-btn" type="button" onClick={kickAnimation}><span>重演光路 ⟳</span></button>
           <button className="glow-btn" type="button" onClick={playAll}><span>全诗演化 ◎</span></button>
+          <button className="glow-btn" type="button" onClick={()=>{axisReveal.current=0;setIntroDone(false);}}><span>开场影片</span></button>
         </div>
         <span className="dock-status" aria-live="polite">{audioMessage}</span>
       </div>
